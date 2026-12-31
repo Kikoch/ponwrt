@@ -48,9 +48,12 @@ fi
 
 cp configs/xg040g-md.config .config
 make defconfig
-if ! cmp -s configs/xg040g-md.config .config; then
+# TARGET_uml only exists on Linux x86_64 hosts; the seed carries the x86_64
+# canonical form, an aarch64 VM drops that one line. Ignore it when diffing.
+strip_uml() { grep -v '^# CONFIG_TARGET_uml is not set$' "$1" || true; }
+if ! diff -q <(strip_uml configs/xg040g-md.config) <(strip_uml .config) >/dev/null; then
   echo "FATAL: seed drift after make defconfig:" >&2
-  diff -u configs/xg040g-md.config .config | head -40 >&2 || true
+  diff -u <(strip_uml configs/xg040g-md.config) <(strip_uml .config) | head -40 >&2 || true
   exit 1
 fi
 echo "OK: config seed zero drift"
