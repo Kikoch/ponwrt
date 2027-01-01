@@ -24,9 +24,10 @@
 + *
 + * This mirrors the SW->HW admission funnel used by other NPU offload stacks
 + * so new-flow bursts are not pushed straight into the shared PPE/PSE queues.
-+ * Set admit_ms=0 to restore the original immediate-offload behaviour.
++ * Default is 0 (disabled): measured neutral on 6.18.67, so new flows are
++ * offloaded to the PPE immediately. Set admit_ms>0 to arm the gate.
 + */
-+static unsigned int airoha_ppe_admit_ms = 3000;
++static unsigned int airoha_ppe_admit_ms = 0;
 +module_param_named(admit_ms, airoha_ppe_admit_ms, uint, 0644);
 +MODULE_PARM_DESC(admit_ms,
 +		 "Minimum flow age in ms before PPE offload (0 disables gate)");
