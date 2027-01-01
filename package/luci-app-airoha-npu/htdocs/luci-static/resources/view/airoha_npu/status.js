@@ -613,7 +613,10 @@ function processSnapshot(st, ppe, fe) {
 	var q0 = (fe && fe.qdma0) || null;
 	var q0Pct = (q0 && q0.total > 0) ? ((q0.total - q0.free) / q0.total) * 100 : 0;
 	var psePorts = Array.isArray(fe && fe.pse_ports) ? fe.pse_ports : [];
-	var totalDrops = 0;
+	var cdm1C0 = (fe && fe.cdm1) || {}, cdm2C0 = (fe && fe.cdm2) || {};
+	var cdmDrops = (cdm1C0.rx_cpu_drop || 0) + (cdm1C0.rx_hwf_drop || 0) +
+		(cdm2C0.rx_cpu_drop || 0) + (cdm2C0.rx_hwf_drop || 0);
+	var totalDrops = cdmDrops;
 	psePorts.forEach(function(p) { if (p.port !== 7) totalDrops += (p.drops || 0); });
 	var p7 = psePorts[7] || { iq: 0, oq: 0, drops: 0, stalled: false };
 
@@ -1037,7 +1040,7 @@ function processSnapshot(st, ppe, fe) {
 		wanIface: wanCur.iface || '', wanPhysIface: wanCur.phys_iface || '', wanGdm: wanCur.gdm || 0,
 		totalPpsK: totalPpsK, v4Cnt: v4Cnt, v6Cnt: v6Cnt, ibssCnt: ibssCnt,
 		pseUsed: pseUsed, pseFree: pseFree, psePct: psePct, q0: q0, q0Pct: q0Pct,
-		p7: p7, psePorts: psePorts, totalDrops: totalDrops,
+		p7: p7, psePorts: psePorts, cdmDrops: cdmDrops, totalDrops: totalDrops,
 		sirqPct: sirqPct, cpuBusyPct: cpuBusyPct,
 		gdmRates: gdmRates, wifiBands: enrichedBands,
 		smacMap: smacMap, neighMap: neighMap
@@ -1518,9 +1521,9 @@ function renderTopologySection() {
 			socNode('npu', 'RISC-V NPU', (st.npu_cores || 0) + 'x', npuLine1, npuLine2, 'border-left:3px solid ' + (hasWifi ? cWifi : 'var(--anpu-pri)'))
 		]),
 		E('div', { 'class': 'anpu-topo-col anpu-topo-col-r' }, [
-			socNode('cdm1', 'CDM1', 'P0', _('HW Offload: %s%%').format(M.offloadPct.toFixed(1)), _('CPU: %s').format(fmtK((fe.cdm1 || {}).rx_cpu)) + ' / ' + _('HWF: %s').format(fmtK((fe.cdm1 || {}).rx_hwf))),
+			socNode('cdm1', 'CDM1', 'P0', _('HW Offload: %s%%').format(M.offloadPct.toFixed(1)), _('CPU: %s').format(fmtK((fe.cdm1 || {}).rx_cpu)) + ' / ' + _('HWF: %s').format(fmtK((fe.cdm1 || {}).rx_hwf)) + ' / ' + _('Drop: %s').format(fmtK((fe.cdm1 || {}).rx_cpu_drop || 0))),
 			socNode('cpu', 'Cortex-A53', (st.cpu_count || 4) + 'C', _('SoftIRQ') + ' ' + M.sirqPct.toFixed(1) + '%', (st.cpu_temp ? st.cpu_temp + ' \u00b0C' : _('N/A')), 'border-left:3px solid ' + cWarn),
-			socNode('cdm2', 'CDM2', 'P5', _('CPU: %s').format(fmtK((fe.cdm2 || {}).rx_cpu)), _('TX: %s').format(fmtK((fe.cdm2 || {}).tx)))
+			socNode('cdm2', 'CDM2', 'P5', _('CPU: %s').format(fmtK((fe.cdm2 || {}).rx_cpu)), _('TX: %s').format(fmtK((fe.cdm2 || {}).tx)) + ' / ' + _('Drop: %s').format(fmtK((fe.cdm2 || {}).rx_cpu_drop || 0)))
 		])
 	]);
 
