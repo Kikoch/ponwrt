@@ -1,0 +1,175 @@
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -9,6 +9,7 @@
+ #include <linux/if_vlan.h>
+ #include <linux/ip.h>
+ #include <linux/ppp_defs.h>
++#include <linux/module.h>
+ #include <linux/jhash.h>
+ #include <linux/seq_file.h>
+ #include <linux/ipv6.h>
+@@ -53,6 +54,132 @@
+ 	.automatic_shrinking = true,
+ };
+ 
++/*
++ * Steady-state software-to-hardware admission gate.
++ *
++ * A brand new flow is kept on the software flowtable path for
++ * airoha_ppe_admit_ms before it is programmed into the PPE. While the gate
++ * rejects FLOW_CLS_REPLACE the PPE entry is left unprogrammed and
++ * nf_flow_table keeps forwarding the flow in software; flow_offload_refresh()
++ * re-issues FLOW_CLS_REPLACE about once per second, so the flow is admitted
++ * once it has been alive for longer than airoha_ppe_admit_ms.
++ *
++ * This mirrors the SW->HW admission funnel used by other NPU offload stacks
++ * so new-flow bursts are not pushed straight into the shared PPE/PSE queues.
++ * Set admit_ms=0 to restore the original immediate-offload behaviour.
++ */
++static unsigned int airoha_ppe_admit_ms = 3000;
++module_param_named(admit_ms, airoha_ppe_admit_ms, uint, 0644);
++MODULE_PARM_DESC(admit_ms,
++		 "Minimum flow age in ms before PPE offload (0 disables gate)");
++
++struct airoha_ppe_admit_entry {
++	struct rhash_head node;
++	struct rcu_head rcu;
++	unsigned long cookie;
++	unsigned long first;
++};
++
++static const struct rhashtable_params airoha_ppe_admit_params = {
++	.head_offset = offsetof(struct airoha_ppe_admit_entry, node),
++	.key_offset = offsetof(struct airoha_ppe_admit_entry, cookie),
++	.key_len = sizeof(unsigned long),
++	.automatic_shrinking = true,
++};
++
++static struct rhashtable airoha_ppe_admit_table;
++static bool airoha_ppe_admit_table_ready;
++static DEFINE_MUTEX(airoha_ppe_admit_mutex);
++
++static int airoha_ppe_admit_table_init(void)
++{
++	int err = 0;
++
++	if (likely(READ_ONCE(airoha_ppe_admit_table_ready)))
++		return 0;
++
++	mutex_lock(&airoha_ppe_admit_mutex);
++	if (!airoha_ppe_admit_table_ready) {
++		err = rhashtable_init(&airoha_ppe_admit_table,
++				      &airoha_ppe_admit_params);
++		if (!err)
++			WRITE_ONCE(airoha_ppe_admit_table_ready, true);
++	}
++	mutex_unlock(&airoha_ppe_admit_mutex);
++
++	return err;
++}
++
++/* Returns 0 to admit the flow to the PPE, -EAGAIN to keep it in software. */
++static int airoha_ppe_admit_check(unsigned long cookie)
++{
++	struct airoha_ppe_admit_entry *a;
++	unsigned long now, admit_jiffies;
++	bool seen = false;
++
++	if (!READ_ONCE(airoha_ppe_admit_ms))
++		return 0;
++
++	if (airoha_ppe_admit_table_init())
++		return 0;
++
++	now = jiffies;
++	admit_jiffies = msecs_to_jiffies(READ_ONCE(airoha_ppe_admit_ms));
++
++	rcu_read_lock();
++	a = rhashtable_lookup_fast(&airoha_ppe_admit_table, &cookie,
++				   airoha_ppe_admit_params);
++	if (a) {
++		seen = true;
++		if (time_before(now, READ_ONCE(a->first) + admit_jiffies)) {
++			rcu_read_unlock();
++			return -EAGAIN;
++		}
++	}
++	rcu_read_unlock();
++
++	if (seen)
++		return 0;
++
++	a = kmalloc(sizeof(*a), GFP_ATOMIC);
++	if (!a)
++		return 0;
++
++	a->cookie = cookie;
++	WRITE_ONCE(a->first, now);
++	if (rhashtable_insert_fast(&airoha_ppe_admit_table, &a->node,
++				   airoha_ppe_admit_params)) {
++		kfree(a);
++		return 0;
++	}
++
++	return -EAGAIN;
++}
++
++static void airoha_ppe_admit_forget(unsigned long cookie)
++{
++	struct airoha_ppe_admit_entry *a;
++
++	if (!READ_ONCE(airoha_ppe_admit_table_ready))
++		return;
++
++	rcu_read_lock();
++	a = rhashtable_lookup_fast(&airoha_ppe_admit_table, &cookie,
++				   airoha_ppe_admit_params);
++	if (a)
++		rhashtable_remove_fast(&airoha_ppe_admit_table, &a->node,
++				       airoha_ppe_admit_params);
++	rcu_read_unlock();
++
++	if (a)
++		kfree_rcu(a, rcu);
++}
++
++static void airoha_ppe_admit_free(void *ptr, void *arg)
++{
++	kfree(ptr);
++}
++
+ static bool airoha_ppe_use_cpu_init(struct airoha_eth *eth)
+ {
+ 	return airoha_is_7581(eth);
+@@ -2382,6 +2509,10 @@
+ 			      airoha_flow_table_params))
+ 		return -EEXIST;
+ 
++	err = airoha_ppe_admit_check(f->cookie);
++	if (err)
++		return err;
++
+ 	if (!flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_META))
+ 		return -EOPNOTSUPP;
+ 
+@@ -2594,6 +2725,8 @@
+ {
+ 	struct airoha_flow_table_entry *e;
+ 
++	airoha_ppe_admit_forget(f->cookie);
++
+ 	e = rhashtable_lookup(&eth->flow_table, &f->cookie,
+ 			      airoha_flow_table_params);
+ 	if (!e)
+@@ -3444,6 +3577,11 @@
+ 	ppe->intra_udp_count = 0;
+ 	spin_unlock_bh(&ppe_lock);
+ 
++	if (READ_ONCE(airoha_ppe_admit_table_ready)) {
++		rhashtable_free_and_destroy(&airoha_ppe_admit_table,
++					    airoha_ppe_admit_free, NULL);
++		WRITE_ONCE(airoha_ppe_admit_table_ready, false);
++	}
+ 	rhashtable_destroy(&eth->ppe->l2_flows);
+ 	rhashtable_destroy(&eth->flow_table);
+ 	debugfs_remove(eth->ppe->debugfs_dir);
