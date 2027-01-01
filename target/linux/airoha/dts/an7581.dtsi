@@ -1082,7 +1082,12 @@
 					fixed-link {
 						speed = <10000>;
 						full-duplex;
-						pause;
+						/*
+						 * RX-only flow control: a `pause` here lets the switch
+						 * throttle the whole upstream port on any congested LAN
+						 * port (ponwrt#159 head-of-line blocking).
+						 */
+						asym-pause;
 					};
 				};
 			};
