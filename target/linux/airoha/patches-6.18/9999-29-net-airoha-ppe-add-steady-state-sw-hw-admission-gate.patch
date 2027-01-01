@@ -8,7 +8,7 @@
  #include <linux/jhash.h>
  #include <linux/seq_file.h>
  #include <linux/ipv6.h>
-@@ -53,6 +54,132 @@
+@@ -53,6 +54,133 @@
  	.automatic_shrinking = true,
  };
  
