@@ -37,9 +37,10 @@ if [ ! -f configs/xg040g-md.config ] || [ ! -f feeds.conf ]; then
   exit 1
 fi
 BR="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
-if [ "$BR" != "xg040g-md" ]; then
-  echo "WARN: HEAD is '$BR', expected 'xg040g-md'"
-fi
+case "$BR" in
+  xg040g-md*) ;;
+  *) echo "WARN: HEAD is '$BR', expected 'xg040g-md*'" ;;
+esac
 
 if [ "$FEEDS" = 1 ] && [ "$MODE" != config ]; then
   ./scripts/feeds update -a
