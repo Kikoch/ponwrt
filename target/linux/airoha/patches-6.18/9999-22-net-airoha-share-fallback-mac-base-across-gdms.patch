@@ -62,7 +62,7 @@ Signed-off-by: PonWrt <ponwrt@example.invalid>
 +		ether_addr_copy(fallback_addr, eth->fallback_mac_base);
 +		fallback_addr[ETH_ALEN - 1] =
 +			eth->fallback_mac_base[ETH_ALEN - 1] +
-+			(port->id << 2) + nbq;
++			(port->id << 2) + (nbq & 3);
 +
 +		eth_hw_addr_set(netdev, fallback_addr);
 +		netdev->addr_assign_type = NET_ADDR_RANDOM;
