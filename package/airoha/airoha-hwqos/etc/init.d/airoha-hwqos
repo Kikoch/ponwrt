@@ -1,0 +1,31 @@
+#!/bin/sh /etc/rc.common
+# AN7581 原生硬件 QoS（默认关闭，见 /etc/config/airoha_hwqos）
+START=99
+STOP=10
+USE_PROCD=1
+
+start_service() {
+	/usr/libexec/airoha-hwqos.sh start
+	local ar
+	ar="$(uci -q get airoha_hwqos.main.autorate 2>/dev/null || echo 0)"
+	if [ "$ar" = 1 ]; then
+		procd_open_instance autorate
+		procd_set_param command /usr/libexec/airoha-hwqos-autorate
+		procd_set_param respawn 3600 5 5
+		procd_close_instance
+	fi
+}
+
+stop_service() {
+	/usr/libexec/airoha-hwqos.sh stop
+}
+
+reload_service() {
+	# Do not respawn the autorate instance here: its own uci commit triggers
+	# this reload, and restarting it on every rate change would reset backoff.
+	/usr/libexec/airoha-hwqos.sh reload
+}
+
+service_triggers() {
+	procd_add_reload_trigger airoha_hwqos
+}
