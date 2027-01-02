@@ -498,7 +498,8 @@ function processSnapshot(st, ppe, fe) {
 				: deltaU(cur.tx, pre.tx);
 			pps = (dTxP + deltaU(cur.rx, pre.rx)) / dt;
 		}
-		gdmRates[id] = { txMbps: txM, rxMbps: rxM, pps: pps, tx: txPkt, rx: rxPkt, drop: (cur.tx_drop || 0) + (cur.rx_drop || 0) };
+		var dDrop = pre ? (deltaU(cur.tx_drop, pre.tx_drop) + deltaU(cur.rx_drop, pre.rx_drop)) : 0;
+		gdmRates[id] = { txMbps: txM, rxMbps: rxM, pps: pps, tx: txPkt, rx: rxPkt, drop: dDrop, dropTotal: (cur.tx_drop || 0) + (cur.rx_drop || 0) };
 		totalPpsK += pps / 1000;
 	});
 
@@ -613,11 +614,29 @@ function processSnapshot(st, ppe, fe) {
 	var q0 = (fe && fe.qdma0) || null;
 	var q0Pct = (q0 && q0.total > 0) ? ((q0.total - q0.free) / q0.total) * 100 : 0;
 	var psePorts = Array.isArray(fe && fe.pse_ports) ? fe.pse_ports : [];
+	var prevFe = _st.prevFe || {};
+	var prevPorts = {};
+	(Array.isArray(prevFe.pse_ports) ? prevFe.pse_ports : []).forEach(function(p) {
+		prevPorts[p.port] = p;
+	});
 	var cdm1C0 = (fe && fe.cdm1) || {}, cdm2C0 = (fe && fe.cdm2) || {};
+	var cdm1P0 = prevFe.cdm1 || {}, cdm2P0 = prevFe.cdm2 || {};
 	var cdmDrops = (cdm1C0.rx_cpu_drop || 0) + (cdm1C0.rx_hwf_drop || 0) +
 		(cdm2C0.rx_cpu_drop || 0) + (cdm2C0.rx_hwf_drop || 0);
+	var cdmDropsLive = _st.prevFe ? (
+		deltaU(cdm1C0.rx_cpu_drop, cdm1P0.rx_cpu_drop) + deltaU(cdm1C0.rx_hwf_drop, cdm1P0.rx_hwf_drop) +
+		deltaU(cdm2C0.rx_cpu_drop, cdm2P0.rx_cpu_drop) + deltaU(cdm2C0.rx_hwf_drop, cdm2P0.rx_hwf_drop)
+	) : 0;
 	var totalDrops = cdmDrops;
-	psePorts.forEach(function(p) { if (p.port !== 7) totalDrops += (p.drops || 0); });
+	var liveDrops = cdmDropsLive;
+	var livePortDrops = {};
+	psePorts.forEach(function(p) {
+		if (p.port === 7) return;
+		totalDrops += (p.drops || 0);
+		var d = _st.prevFe ? deltaU(p.drops, (prevPorts[p.port] || {}).drops) : 0;
+		livePortDrops[p.port] = d;
+		liveDrops += d;
+	});
 	var p7 = psePorts[7] || { iq: 0, oq: 0, drops: 0, stalled: false };
 
 	// 6. Wi-Fi band live retry deltas
@@ -1041,6 +1060,7 @@ function processSnapshot(st, ppe, fe) {
 		totalPpsK: totalPpsK, v4Cnt: v4Cnt, v6Cnt: v6Cnt, ibssCnt: ibssCnt,
 		pseUsed: pseUsed, pseFree: pseFree, psePct: psePct, q0: q0, q0Pct: q0Pct,
 		p7: p7, psePorts: psePorts, cdmDrops: cdmDrops, totalDrops: totalDrops,
+		liveDrops: liveDrops, livePortDrops: livePortDrops,
 		sirqPct: sirqPct, cpuBusyPct: cpuBusyPct,
 		gdmRates: gdmRates, wifiBands: enrichedBands,
 		smacMap: smacMap, neighMap: neighMap
@@ -1985,8 +2005,9 @@ function updateAllDom() {
 		elSBar.style.background = M.sirqPct > 50 ? 'var(--anpu-err)' : '#0d9488';
 	}
 	if (elDrp) {
-		elDrp.textContent = _('Drops: %s').format(fmtK(M.totalDrops));
-		elDrp.style.color = M.totalDrops > 0 ? 'var(--anpu-err)' : '';
+		elDrp.textContent = _('Drops: %s').format(fmtK(M.liveDrops));
+		elDrp.title = _('Lifetime total: %s').format(fmtK(M.totalDrops));
+		elDrp.style.color = M.liveDrops > 0 ? 'var(--anpu-err)' : '';
 	}
 
 	// 3. Topology + Trend Chart
@@ -2101,20 +2122,21 @@ function updateAllDom() {
 			return true;
 		}).forEach(function(p) {
 			var nm = (p.port === 3 && (fe.wed_active || st.wed_active) && !gdm3En) ? 'WED' : (PSE_PORT_MAP[p.port] || '');
-			var hot = (p.drops || 0) > 0 || p.iq >= 64;
+			var dLive = (M.livePortDrops && M.livePortDrops[p.port]) || 0;
+			var hot = dLive > 0 || p.iq >= 64;
 			pseEl.appendChild(E('div', { 'class': 'anpu-pse-cell' + (hot ? ' anpu-pse-hot' : '') }, [
 				E('div', { 'style': 'font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, 'P' + p.port + ' ' + nm),
 				E('div', { 'class': 'anpu-mono anpu-muted', 'style': 'display:flex;justify-content:space-between;margin-top:2px' }, [
 					E('span', {}, 'IQ ' + p.iq),
 					E('span', {}, 'OQ ' + p.oq)
 				]),
-				p.drops > 0 ? E('div', { 'class': 'anpu-mono', 'style': 'color:var(--anpu-err);font-weight:600;margin-top:1px' }, _('Drop %s').format(fmtK(p.drops))) : null
+				dLive > 0 ? E('div', { 'class': 'anpu-mono', 'style': 'color:var(--anpu-err);font-weight:600;margin-top:1px' }, _('Drop %s').format(fmtK(dLive))) : null
 			].filter(Boolean)));
 		});
 	}
 	var mh = document.getElementById('anpu-pse-health');
 	if (mh) {
-		var bad = M.totalDrops > 0 || (hasWifi && M.p7.stalled);
+		var bad = M.liveDrops > 0 || (hasWifi && M.p7.stalled);
 		mh.textContent = bad ? _('Congestion / Drops') : _('All Healthy');
 		mh.style.color = bad ? 'var(--anpu-err)' : 'var(--anpu-ok)';
 	}
