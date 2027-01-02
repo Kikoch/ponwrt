@@ -365,3 +365,15 @@ msgstr ""
 #, javascript-format
 msgid "CPU restored to defaults (%s, %s–%s)"
 msgstr ""
+
+#, javascript-format
+msgid "Drops/s: %s"
+msgstr ""
+
+#, javascript-format
+msgid "Drop %s/s"
+msgstr ""
+
+#, javascript-format
+msgid "Lifetime total: %s"
+msgstr ""

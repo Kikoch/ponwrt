@@ -703,3 +703,15 @@ msgstr "Restaurar el gobernador y límites predeterminados y salir del overclock
 #, javascript-format
 msgid "CPU restored to defaults (%s, %s–%s)"
 msgstr "CPU restablecida a valores predeterminados (%s, %s–%s)"
+
+#, javascript-format
+msgid "Drops/s: %s"
+msgstr "Descartes/s: %s"
+
+#, javascript-format
+msgid "Drop %s/s"
+msgstr "Descarte %s/s"
+
+#, javascript-format
+msgid "Lifetime total: %s"
+msgstr "Total acumulado: %s"

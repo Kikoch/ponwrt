@@ -408,6 +408,8 @@ function pushHist(arr, v) {
 function processSnapshot(st, ppe, fe) {
 	var now = Date.now();
 	var prevFe = _st.prevFe;
+	var feValid = !!(fe && Number(fe.ts_ms) > 0 && fe.cdm1 && fe.cdm2 && Array.isArray(fe.pse_ports));
+	var prevOk = !!(prevFe && Number(prevFe.ts_ms) > 0 && prevFe.cdm1 && prevFe.cdm2 && Array.isArray(prevFe.pse_ports));
 	var curTsMs = Number(fe && fe.ts_ms) || 0;
 	var prevTsMs = Number(prevFe && prevFe.ts_ms) || 0;
 	var dt = (curTsMs > 0 && prevTsMs > 0 && curTsMs > prevTsMs)
@@ -499,7 +501,7 @@ function processSnapshot(st, ppe, fe) {
 			pps = (dTxP + deltaU(cur.rx, pre.rx)) / dt;
 		}
 		var dDrop = pre ? (deltaU(cur.tx_drop, pre.tx_drop) + deltaU(cur.rx_drop, pre.rx_drop)) : 0;
-		gdmRates[id] = { txMbps: txM, rxMbps: rxM, pps: pps, tx: txPkt, rx: rxPkt, drop: dDrop, dropTotal: (cur.tx_drop || 0) + (cur.rx_drop || 0) };
+		gdmRates[id] = { txMbps: txM, rxMbps: rxM, pps: pps, tx: txPkt, rx: rxPkt, drop: dDrop };
 		totalPpsK += pps / 1000;
 	});
 
@@ -614,29 +616,29 @@ function processSnapshot(st, ppe, fe) {
 	var q0 = (fe && fe.qdma0) || null;
 	var q0Pct = (q0 && q0.total > 0) ? ((q0.total - q0.free) / q0.total) * 100 : 0;
 	var psePorts = Array.isArray(fe && fe.pse_ports) ? fe.pse_ports : [];
-	var prevFe = _st.prevFe || {};
 	var prevPorts = {};
-	(Array.isArray(prevFe.pse_ports) ? prevFe.pse_ports : []).forEach(function(p) {
+	(prevOk ? prevFe.pse_ports : []).forEach(function(p) {
 		prevPorts[p.port] = p;
 	});
-	var cdm1C0 = (fe && fe.cdm1) || {}, cdm2C0 = (fe && fe.cdm2) || {};
-	var cdm1P0 = prevFe.cdm1 || {}, cdm2P0 = prevFe.cdm2 || {};
-	var cdmDrops = (cdm1C0.rx_cpu_drop || 0) + (cdm1C0.rx_hwf_drop || 0) +
-		(cdm2C0.rx_cpu_drop || 0) + (cdm2C0.rx_hwf_drop || 0);
-	var cdmDropsLive = _st.prevFe ? (
-		deltaU(cdm1C0.rx_cpu_drop, cdm1P0.rx_cpu_drop) + deltaU(cdm1C0.rx_hwf_drop, cdm1P0.rx_hwf_drop) +
-		deltaU(cdm2C0.rx_cpu_drop, cdm2P0.rx_cpu_drop) + deltaU(cdm2C0.rx_hwf_drop, cdm2P0.rx_hwf_drop)
-	) : 0;
+	var cdm1P0 = (prevOk && prevFe.cdm1) || {}, cdm2P0 = (prevOk && prevFe.cdm2) || {};
+	var cdmDrops = (cdm1C.rx_cpu_drop || 0) + (cdm1C.rx_hwf_drop || 0) +
+		(cdm2C.rx_cpu_drop || 0) + (cdm2C.rx_hwf_drop || 0);
+	var liveCdmDrops = {
+		1: prevOk ? (deltaU(cdm1C.rx_cpu_drop, cdm1P0.rx_cpu_drop) + deltaU(cdm1C.rx_hwf_drop, cdm1P0.rx_hwf_drop)) : 0,
+		2: prevOk ? (deltaU(cdm2C.rx_cpu_drop, cdm2P0.rx_cpu_drop) + deltaU(cdm2C.rx_hwf_drop, cdm2P0.rx_hwf_drop)) : 0
+	};
 	var totalDrops = cdmDrops;
-	var liveDrops = cdmDropsLive;
+	var liveDrops = liveCdmDrops[1] + liveCdmDrops[2];
 	var livePortDrops = {};
 	psePorts.forEach(function(p) {
 		if (p.port === 7) return;
 		totalDrops += (p.drops || 0);
-		var d = _st.prevFe ? deltaU(p.drops, (prevPorts[p.port] || {}).drops) : 0;
+		var d = prevPorts[p.port] ? deltaU(p.drops, prevPorts[p.port].drops) : 0;
 		livePortDrops[p.port] = d;
 		liveDrops += d;
 	});
+	var dropWindow = dt > 0 ? dt : Math.max(0.5, _st.pollSec);
+	var dropsPerSec = liveDrops / dropWindow;
 	var p7 = psePorts[7] || { iq: 0, oq: 0, drops: 0, stalled: false };
 
 	// 6. Wi-Fi band live retry deltas
@@ -1039,7 +1041,7 @@ function processSnapshot(st, ppe, fe) {
 	pushHist(_st.history.qdma, q0Pct);
 
 	_st.lastTs = now;
-	_st.prevFe = fe;
+	if (feValid) _st.prevFe = fe;
 	_st.prevCpuStat = cpuStat;
 	_st.prevFlowBytes = nextFlowBytes;
 	_st.prevStaBytes = nextStaBytes;
@@ -1059,8 +1061,9 @@ function processSnapshot(st, ppe, fe) {
 		wanIface: wanCur.iface || '', wanPhysIface: wanCur.phys_iface || '', wanGdm: wanCur.gdm || 0,
 		totalPpsK: totalPpsK, v4Cnt: v4Cnt, v6Cnt: v6Cnt, ibssCnt: ibssCnt,
 		pseUsed: pseUsed, pseFree: pseFree, psePct: psePct, q0: q0, q0Pct: q0Pct,
-		p7: p7, psePorts: psePorts, cdmDrops: cdmDrops, totalDrops: totalDrops,
-		liveDrops: liveDrops, livePortDrops: livePortDrops,
+		p7: p7, psePorts: psePorts, totalDrops: totalDrops,
+		liveDrops: liveDrops, livePortDrops: livePortDrops, liveCdmDrops: liveCdmDrops,
+		dropWindow: dropWindow, dropsPerSec: dropsPerSec,
 		sirqPct: sirqPct, cpuBusyPct: cpuBusyPct,
 		gdmRates: gdmRates, wifiBands: enrichedBands,
 		smacMap: smacMap, neighMap: neighMap
@@ -1541,9 +1544,9 @@ function renderTopologySection() {
 			socNode('npu', 'RISC-V NPU', (st.npu_cores || 0) + 'x', npuLine1, npuLine2, 'border-left:3px solid ' + (hasWifi ? cWifi : 'var(--anpu-pri)'))
 		]),
 		E('div', { 'class': 'anpu-topo-col anpu-topo-col-r' }, [
-			socNode('cdm1', 'CDM1', 'P0', _('HW Offload: %s%%').format(M.offloadPct.toFixed(1)), _('CPU: %s').format(fmtK((fe.cdm1 || {}).rx_cpu)) + ' / ' + _('HWF: %s').format(fmtK((fe.cdm1 || {}).rx_hwf)) + ' / ' + _('Drop: %s').format(fmtK((fe.cdm1 || {}).rx_cpu_drop || 0))),
+			socNode('cdm1', 'CDM1', 'P0', _('HW Offload: %s%%').format(M.offloadPct.toFixed(1)), _('CPU: %s').format(fmtK((fe.cdm1 || {}).rx_cpu)) + ' / ' + _('HWF: %s').format(fmtK((fe.cdm1 || {}).rx_hwf)) + ' / ' + _('Drops/s: %s').format(((M.liveCdmDrops[1] || 0) / M.dropWindow).toFixed(1))),
 			socNode('cpu', 'Cortex-A53', (st.cpu_count || 4) + 'C', _('SoftIRQ') + ' ' + M.sirqPct.toFixed(1) + '%', (st.cpu_temp ? st.cpu_temp + ' \u00b0C' : _('N/A')), 'border-left:3px solid ' + cWarn),
-			socNode('cdm2', 'CDM2', 'P5', _('CPU: %s').format(fmtK((fe.cdm2 || {}).rx_cpu)), _('TX: %s').format(fmtK((fe.cdm2 || {}).tx)) + ' / ' + _('Drop: %s').format(fmtK((fe.cdm2 || {}).rx_cpu_drop || 0)))
+			socNode('cdm2', 'CDM2', 'P5', _('CPU: %s').format(fmtK((fe.cdm2 || {}).rx_cpu)), _('TX: %s').format(fmtK((fe.cdm2 || {}).tx)) + ' / ' + _('Drops/s: %s').format(((M.liveCdmDrops[2] || 0) / M.dropWindow).toFixed(1)))
 		])
 	]);
 
@@ -2005,9 +2008,9 @@ function updateAllDom() {
 		elSBar.style.background = M.sirqPct > 50 ? 'var(--anpu-err)' : '#0d9488';
 	}
 	if (elDrp) {
-		elDrp.textContent = _('Drops: %s').format(fmtK(M.liveDrops));
+		elDrp.textContent = _('Drops/s: %s').format(M.dropsPerSec.toFixed(1));
 		elDrp.title = _('Lifetime total: %s').format(fmtK(M.totalDrops));
-		elDrp.style.color = M.liveDrops > 0 ? 'var(--anpu-err)' : '';
+		elDrp.style.color = M.dropsPerSec > 0 ? 'var(--anpu-err)' : '';
 	}
 
 	// 3. Topology + Trend Chart
@@ -2074,7 +2077,7 @@ function updateAllDom() {
 		if (elSideTitle) elSideTitle.textContent = _('Hardware Ports');
 		if (elSideTag) elSideTag.textContent = 'GDM · 64-bit MIB';
 		if (elC4Chip) {
-			elC4Chip.textContent = gdmDropSum > 0 ? _('Drops: %s').format(fmtK(gdmDropSum)) : _('%d active').format(activeGdmMeta.length);
+			elC4Chip.textContent = gdmDropSum > 0 ? _('Drops/s: %s').format((gdmDropSum / M.dropWindow).toFixed(1)) : _('%d active').format(activeGdmMeta.length);
 			elC4Chip.className = 'anpu-badge ' + (gdmDropSum > 0 ? 'anpu-badge-err' : 'anpu-badge-ok');
 		}
 		if (elC4Q) elC4Q.textContent = '\u2193 ' + fmtRate(M.wanDownMbps) + ' / \u2191 ' + fmtRate(M.wanUpMbps);
@@ -2101,7 +2104,7 @@ function updateAllDom() {
 								E('span', { 'class': 'anpu-mono anpu-muted', 'style': 'font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap', 'title': m.label || '' }, m.label || '')
 							]),
 							E('span', { 'class': 'anpu-mono anpu-nowrap', 'style': 'font-size:11.5px;font-weight:600;color:' + (hasDrop ? 'var(--anpu-err)' : (totM > 0.05 ? 'var(--anpu-fg)' : 'var(--anpu-muted)')) },
-								hasDrop ? _('Drop %s').format(fmtK(gr.drop)) : rateTxt)
+								hasDrop ? _('Drop %s/s').format((gr.drop / M.dropWindow).toFixed(1)) : rateTxt)
 						])
 					]));
 				});
@@ -2124,19 +2127,22 @@ function updateAllDom() {
 			var nm = (p.port === 3 && (fe.wed_active || st.wed_active) && !gdm3En) ? 'WED' : (PSE_PORT_MAP[p.port] || '');
 			var dLive = (M.livePortDrops && M.livePortDrops[p.port]) || 0;
 			var hot = dLive > 0 || p.iq >= 64;
-			pseEl.appendChild(E('div', { 'class': 'anpu-pse-cell' + (hot ? ' anpu-pse-hot' : '') }, [
+			pseEl.appendChild(E('div', {
+				'class': 'anpu-pse-cell' + (hot ? ' anpu-pse-hot' : ''),
+				'title': _('Lifetime total: %s').format(fmtK(p.drops || 0))
+			}, [
 				E('div', { 'style': 'font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, 'P' + p.port + ' ' + nm),
 				E('div', { 'class': 'anpu-mono anpu-muted', 'style': 'display:flex;justify-content:space-between;margin-top:2px' }, [
 					E('span', {}, 'IQ ' + p.iq),
 					E('span', {}, 'OQ ' + p.oq)
 				]),
-				dLive > 0 ? E('div', { 'class': 'anpu-mono', 'style': 'color:var(--anpu-err);font-weight:600;margin-top:1px' }, _('Drop %s').format(fmtK(dLive))) : null
+				dLive > 0 ? E('div', { 'class': 'anpu-mono', 'style': 'color:var(--anpu-err);font-weight:600;margin-top:1px' }, _('Drop %s/s').format((dLive / M.dropWindow).toFixed(1))) : null
 			].filter(Boolean)));
 		});
 	}
 	var mh = document.getElementById('anpu-pse-health');
 	if (mh) {
-		var bad = M.liveDrops > 0 || (hasWifi && M.p7.stalled);
+		var bad = M.dropsPerSec > 0 || (hasWifi && M.p7.stalled);
 		mh.textContent = bad ? _('Congestion / Drops') : _('All Healthy');
 		mh.style.color = bad ? 'var(--anpu-err)' : 'var(--anpu-ok)';
 	}
@@ -2367,7 +2373,7 @@ return view.extend({
 						]),
 						E('div', { 'style': 'display:flex;justify-content:space-between;font-size:11px', 'class': 'anpu-muted anpu-mono' }, [
 							E('span', {}, 'Cortex-A53'),
-							E('span', { 'id': 'anpu-kpi-drops' }, _('Drops: %s').format('0'))
+							E('span', { 'id': 'anpu-kpi-drops' }, _('Drops/s: %s').format('0.0'))
 						])
 					])
 				])
