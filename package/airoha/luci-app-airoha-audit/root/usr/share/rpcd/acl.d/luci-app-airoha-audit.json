@@ -1,0 +1,20 @@
+{
+	"luci-app-airoha-audit": {
+		"description": "Grant access to Airoha AN7581 behavior audit (dnsmasq + conntrack)",
+		"read": {
+			"uci": [ "airoha_audit", "dhcp" ],
+			"ubus": {
+				"airoha.audit": [
+					"status", "list", "summary", "clients", "domains",
+					"rules", "logs", "export"
+				]
+			}
+		},
+		"write": {
+			"uci": [ "airoha_audit", "dhcp" ],
+			"ubus": {
+				"airoha.audit": [ "reload", "clear" ]
+			}
+		}
+	}
+}

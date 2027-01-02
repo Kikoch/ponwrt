@@ -1,0 +1,14 @@
+{
+	"admin/services/airoha-audit": {
+		"title": "网络行为审计",
+		"order": 87,
+		"action": {
+			"type": "view",
+			"path": "services/airoha-audit"
+		},
+		"depends": {
+			"acl": [ "luci-app-airoha-audit" ],
+			"uci": { "airoha_audit": true }
+		}
+	}
+}

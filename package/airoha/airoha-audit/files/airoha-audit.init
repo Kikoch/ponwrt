@@ -1,0 +1,67 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+
+START=96
+STOP=14
+USE_PROCD=1
+
+PROG=/usr/sbin/airoha-auditd
+BAK=/tmp/run/airoha-audit/dnsmasq.bak
+
+audit_enabled() {
+	local val=""
+	config_load airoha_audit
+	config_get val global enabled ""
+	[ "$val" = "1" ] || [ "$val" = "true" ]
+}
+
+enable_dns_logging() {
+	local prev
+	mkdir -p /tmp/run/airoha-audit
+	config_load dhcp
+	config_get prev '@dnsmasq[0]' logqueries ""
+	printf '%s\n' "$prev" > "$BAK"
+	uci -q set dhcp.@dnsmasq[0].logqueries='1'
+	uci -q commit dhcp
+	/etc/init.d/dnsmasq restart >/dev/null 2>&1
+}
+
+restore_dns_logging() {
+	local prev=""
+	[ -f "$BAK" ] && read -r prev < "$BAK"
+	if [ -z "$prev" ]; then
+		uci -q delete dhcp.@dnsmasq[0].logqueries
+	else
+		uci -q set dhcp.@dnsmasq[0].logqueries="$prev"
+	fi
+	uci -q commit dhcp
+	/etc/init.d/dnsmasq restart >/dev/null 2>&1
+	rm -f "$BAK"
+}
+
+start_service() {
+	audit_enabled || return 0
+	enable_dns_logging
+	procd_open_instance
+	procd_set_param command "$PROG"
+	procd_set_param respawn 3600 5 5
+	procd_set_param stdout 0
+	procd_set_param stderr 1
+	procd_close_instance
+}
+
+stop_service() {
+	"$PROG" --disable >/dev/null 2>&1 || true
+	[ -f "$BAK" ] && restore_dns_logging
+}
+
+reload_service() {
+	if ubus list airoha.audit >/dev/null 2>&1; then
+		ubus call airoha.audit reload >/dev/null 2>&1 && return 0
+	fi
+	restart
+}
+
+service_triggers() {
+	procd_add_reload_trigger "airoha_audit"
+}
