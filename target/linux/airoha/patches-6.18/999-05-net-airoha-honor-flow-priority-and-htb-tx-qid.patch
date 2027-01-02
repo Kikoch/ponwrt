@@ -14,28 +14,18 @@ without modifying wire DSCP/ECN bits:
    so CPU/proxy traffic (e.g. Honk, DNS, SSH, Tailscale) enters the same
    8-queue QDMA hardware scheduler as PPE-offloaded flows.
 
---- a/drivers/net/ethernet/airoha/airoha_eth.h
-+++ b/drivers/net/ethernet/airoha/airoha_eth.h
-@@ -578,6 +578,7 @@
- 	 */
- 	struct airoha_gdm_dev *egress_dev;
- 	struct list_head gc_node;
-+	bool has_priority;
- 
- 	/* Must be last --ends in a flexible-array member. */
- 	struct airoha_foe_entry data;
 --- a/drivers/net/ethernet/airoha/airoha_ppe.c
 +++ b/drivers/net/ethernet/airoha/airoha_ppe.c
-@@ -604,7 +604,7 @@
+@@ -487,7 +487,7 @@
  					struct airoha_foe_entry *hwe,
  					struct net_device *netdev, int type,
  					struct airoha_flow_data *data,
 -					int l4proto, u8 dsfield,
 +					int l4proto, u8 dsfield, int flow_prio,
- 					struct airoha_gdm_dev **egress_dev,
- 					bool is_bridge)
+ 					struct airoha_gdm_dev **egress_dev)
  {
-@@ -721,7 +721,8 @@
+ 	u32 qdata = FIELD_PREP(AIROHA_FOE_SHAPER_ID, 0x7f), ports_pad, val;
+@@ -600,7 +600,8 @@
  				channel = dsa_port >= 0 ? dsa_port : port->id;
  				channel %= AIROHA_NUM_QOS_CHANNELS;
  			}
@@ -45,7 +35,7 @@ without modifying wire DSCP/ECN bits:
  			priority = priority % AIROHA_NUM_QOS_QUEUES;
  			qdata |= FIELD_PREP(AIROHA_FOE_CHANNEL, channel) |
  				 FIELD_PREP(AIROHA_FOE_QID, priority);
-@@ -1402,8 +1403,10 @@
+@@ -1264,8 +1265,10 @@
  		data = &entry->ipv4.data;
  	}
  	u32p_replace_bits(ib2, dsfield, AIROHA_FOE_IB2_DSCP);
@@ -58,25 +48,27 @@ without modifying wire DSCP/ECN bits:
  		u32p_replace_bits(data, rt_tos2priority(dsfield) % AIROHA_NUM_QOS_QUEUES,
  				  AIROHA_FOE_QID);
  	return true;
-@@ -2072,7 +2075,7 @@
+@@ -1934,7 +1937,7 @@
  	err = airoha_ppe_foe_entry_prepare(ppe->eth, entry, skb->dev,
  					   ipv6 ? PPE_PKT_TYPE_IPV6_ROUTE_5T :
  					   PPE_PKT_TYPE_IPV4_HNAPT, &data,
--					   flow->key.protocol, 0, &egress,
-+					   flow->key.protocol, 0, -1, &egress,
- 					   true);
+-					   flow->key.protocol, 0, &egress);
++					   flow->key.protocol, 0, -1, &egress);
  	if (err)
  		return err;
-@@ -2447,7 +2450,7 @@
+ 	entry->ib1 &= ~AIROHA_FOE_IB1_BIND_TTL;
+@@ -2307,8 +2310,9 @@
+ 	struct net_device *odev = NULL;
  	struct flow_action_entry *act;
  	u8 dsfield = 0, l4proto = 0;
++	int flow_prio = -1;
  	struct airoha_foe_entry hwe;
 -	int err, i, offload_type;
 +	int err, i, offload_type, flow_prio = -1;
  	u16 addr_type = 0;
  
  	if (rhashtable_lookup(&eth->flow_table, &f->cookie,
-@@ -2521,6 +2524,8 @@
+@@ -2382,6 +2386,8 @@
  			odev = act->dev;
  			break;
  		case FLOW_ACTION_PRIORITY:
@@ -85,16 +77,16 @@ without modifying wire DSCP/ECN bits:
  		case FLOW_ACTION_CSUM:
  			break;
  		case FLOW_ACTION_VLAN_PUSH:
-@@ -2551,7 +2556,7 @@
+@@ -2412,7 +2418,7 @@
  		return -EINVAL;
  
  	err = airoha_ppe_foe_entry_prepare(eth, &hwe, odev, offload_type,
 -					   &data, l4proto, dsfield,
 +					   &data, l4proto, dsfield, flow_prio,
- 					   &egress_dev,
- 					   rule->is_bridge);
+ 					   &egress_dev);
  	if (err) {
-@@ -2637,6 +2642,7 @@
+ 		if (err == -EOPNOTSUPP && egress_dev &&
+@@ -2497,6 +2503,7 @@
  	INIT_LIST_HEAD(&e->gc_node);
  	e->cookie = f->cookie;
  	e->egress_dev = egress_dev;
@@ -104,7 +96,7 @@ without modifying wire DSCP/ECN bits:
  	err = airoha_ppe_foe_flow_commit_entry(eth->ppe, e);
 --- a/drivers/net/ethernet/airoha/airoha_eth.c
 +++ b/drivers/net/ethernet/airoha/airoha_eth.c
-@@ -3129,7 +3129,7 @@
+@@ -3094,7 +3094,7 @@
  			nboq = ctrl->channel;
  		}
  	} else if (pon) {
@@ -113,7 +105,7 @@ without modifying wire DSCP/ECN bits:
  
  		if (!(pon_tag & AIROHA_PON_QDMA_EPON))
  			pon_tag = airoha_pon_select_flow(dev, skb);
-@@ -3138,10 +3138,11 @@
+@@ -3103,10 +3103,11 @@
  			goto error_unlock;
  		}
  		channel = FIELD_GET(AIROHA_PON_QDMA_TCONT_MASK, pon_tag);
@@ -127,7 +119,7 @@ without modifying wire DSCP/ECN bits:
  		/* XG-PON carries GEM Port-ID in SP_TAG; EPON selects an LLID channel. */
  		if (!(pon_tag & AIROHA_PON_QDMA_EPON))
  			msg0 |= FIELD_PREP(QDMA_ETH_TXMSG_SP_TAG_MASK,
-@@ -3154,13 +3155,16 @@
+@@ -3119,13 +3120,16 @@
  		nboq = channel;
  	} else {
  		int tag = airoha_get_dsa_tag(skb, owner_netdev);
@@ -146,3 +138,13 @@ without modifying wire DSCP/ECN bits:
  		       FIELD_PREP(QDMA_ETH_TXMSG_SP_TAG_MASK, tag);
  		nboq = dev->nbq;
  	}
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -577,6 +577,7 @@
+ 	 */
+ 	struct airoha_gdm_dev *egress_dev;
+ 	struct list_head gc_node;
++	bool has_priority;
+ 
+ 	/* Must be last --ends in a flexible-array member. */
+ 	struct airoha_foe_entry data;
